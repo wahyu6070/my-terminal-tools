@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Installer My Terminal Tools untuk Termux dan Ubuntu/Debian.
+# Installer My Terminal Tools untuk Termux dan Ubuntu/Debian (termasuk proot/chroot).
 set -euo pipefail
 
 BASE_URL="https://raw.githubusercontent.com/wahyu6070/my-terminal-tools/main"
 
-if [[ -n "${TERMUX_VERSION:-}" || "${PREFIX:-}" == /data/data/com.termux/files/usr* ]]; then
+# Di dalam proot/chroot (mis. proot-distro) variabel Termux bisa ikut terwarisi,
+# padahal filesystem-nya distro Debian/Ubuntu; deteksi Termux hanya bila prefix-nya nyata.
+IN_TERMUX=0
+if [[ ( -n "${TERMUX_VERSION:-}" || "${PREFIX:-}" == /data/data/com.termux/files/usr* ) && -d "${PREFIX:-/nonexistent}/bin" ]]; then
+    IN_TERMUX=1
+fi
+
+if [[ $IN_TERMUX -eq 1 ]]; then
     PLATFORM="Termux"
     BIN_DIR="$PREFIX/bin"
     DATA_DIR="$PREFIX/mypython"
     PYTHON_BIN="python"
-elif [[ -r /etc/os-release ]] && . /etc/os-release && [[ "${ID:-}" == "ubuntu" || " ${ID_LIKE:-} " == *" debian "* ]]; then
+elif [[ -r /etc/os-release ]] && . /etc/os-release && [[ "${ID:-}" == "ubuntu" || "${ID:-}" == "debian" || " ${ID_LIKE:-} " == *" debian "* ]]; then
     PLATFORM="Ubuntu/Debian"
     BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
     DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/my-terminal-tools"
@@ -39,13 +46,13 @@ if [[ "$PLATFORM" == "Termux" ]]; then
 elif ! "$PYTHON_EXECUTABLE" -c 'import requests, tabulate, colorama' >/dev/null 2>&1; then
     packages=(python3-requests python3-tabulate python3-colorama)
     if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-        apt-get update
-        apt-get install -y "${packages[@]}"
+        DEBIAN_FRONTEND=noninteractive apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
     elif command -v sudo >/dev/null 2>&1; then
         sudo apt-get update
         sudo apt-get install -y "${packages[@]}"
     else
-        echo "ERROR: Dependensi Python belum tersedia." >&2
+        echo "ERROR: Dependensi Python belum tersedia (tanpa root/sudo)." >&2
         echo "Jalankan sebagai root: apt install ${packages[*]}" >&2
         exit 1
     fi

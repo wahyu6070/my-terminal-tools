@@ -3,16 +3,15 @@
 
 """
 --------------------------------------------------------------------------------
-Script: Adsterra 8-Day Tracker (v3.7)
+Script: Adsterra 4-Month Tracker (v3.7)
 Author: Wahyu Kurniawan
 Date: 2026-02-13
 Description:
-    Script khusus untuk memantau performa 8 Hari Terakhir (Termasuk Hari Ini).
+    Script khusus untuk memantau performa 4 Bulan Terakhir (Termasuk Hari Ini).
 
     [LOGIKA WAKTU]
-    - Hari Ini (Day 1)
-    - Mundur 7 hari ke belakang
-    - Total Data: 8 Hari
+    - Hari Ini
+    - Mundur 4 bulan ke belakang
 
 Dependencies:
     - requests, colorama
@@ -24,6 +23,7 @@ import json
 import requests
 from datetime import datetime, timedelta
 import time
+import calendar
 from adsterra_api import get_cached_api_key, get_with_token_refresh
 
 # Cek Library
@@ -37,17 +37,16 @@ except ImportError:
     sys.exit(1)
 
 # ==============================================================================
-# 1. KONFIGURASI (8 DAYS MODE)
+# 1. KONFIGURASI (4 MONTHS MODE)
 # ==============================================================================
 
 class Config:
     API_KEY = get_cached_api_key("62353c425ac1369b6a358b0e44b79377")
     BASE_URL = "https://api3.adsterratools.com/publisher/stats.json"
-    USER_AGENT = "WahyuBot/3.7 (8DaysMode)"
+    USER_AGENT = "WahyuBot/3.7 (4MonthsMode)"
 
-    # MUNDUR 7 HARI DARI HARI INI
-    # (Hari Ini + 7 Hari Kebelakang = Total 8 Hari)
-    DAYS_LOOKBACK = 7
+    # MUNDUR 4 BULAN DARI HARI INI
+    MONTHS_LOOKBACK = 4
 
 # ==============================================================================
 # 2. CLIENT API
@@ -62,13 +61,16 @@ class AdsterraClient:
             "Content-Type": "application/json"
         })
 
-    def get_8days_stats(self):
+    def get_stats(self):
         today = datetime.now()
 
         # Hitung Tanggal
         finish_date = today.strftime('%Y-%m-%d')
-        # start_date = hari ini dikurangi 7 hari
-        start_date = (today - timedelta(days=Config.DAYS_LOOKBACK)).strftime('%Y-%m-%d')
+        # start_date = hari ini dikurangi 4 bulan
+        m = today.month - 1 - Config.MONTHS_LOOKBACK
+        year, month = today.year + m // 12, m % 12 + 1
+        day = min(today.day, calendar.monthrange(year, month)[1])
+        start_date = today.replace(year=year, month=month, day=day).strftime('%Y-%m-%d')
 
         params = {
             "start_date": start_date,
@@ -107,10 +109,10 @@ def show_report(data):
 # ==============================================================================
 
 if __name__ == "__main__":
-    ui.title("ADSTERRA · 8 HARI TERAKHIR", "Hari ini + 7 hari sebelumnya")
+    ui.title("ADSTERRA · 4 BULAN TERAKHIR", "Hari ini + 4 bulan sebelumnya")
 
     client = AdsterraClient(Config.API_KEY)
-    res = client.get_8days_stats()
+    res = client.get_stats()
 
     if res:
         show_report(res)

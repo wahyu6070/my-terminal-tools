@@ -32,7 +32,9 @@ pkg update -y && pkg install python curl git -y
 curl -fsSL https://raw.githubusercontent.com/wahyu6070/my-terminal-tools/main/start.sh | bash
 ```
 
-### Ubuntu/Debian
+### Ubuntu/Debian (termasuk proot-distro / chroot)
+
+Di dalam proot atau chroot (mis. `proot-distro login debian`) installer otomatis memakai mode Ubuntu/Debian, meski variabel Termux terwarisi. Jika berjalan sebagai root, `sudo` tidak diperlukan; command dipasang di `~/.local/bin`.
 
 Jalankan instalasi sebagai user biasa (bukan `sudo`):
 
