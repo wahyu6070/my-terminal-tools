@@ -14,7 +14,7 @@ Description:
     [LOGIKA WAKTU - Otomatis GMT]
     - Satu tabel ringkas: pendapatan harian periode ini dalam Dolar dan Rupiah.
     - Atas: kurs, total periode lalu, dan rincian harian hingga kemarin.
-    - Bawah: hari ini (belum final), total periode ini, dan estimasi gaji akhir.
+    - Bawah: total periode ini, estimasi gaji akhir, dan hari ini (belum final).
 
 Dependencies:
     - requests, colorama
@@ -260,9 +260,16 @@ class ReportFormatter:
         start, end = periods["curr_start"], periods["curr_end"]
         ui.title(f"{start.day}-{end.day} {ui.month_name(end.strftime('%Y-%m'))}")
 
+        prev_rev = sum(map(revenue, prev_data))
+        hasil = self.estimate_final(prev_data, curr_data, today_data, periods)
+        if hasil and prev_rev > 0:
+            persen = (hasil[0] - prev_rev) / prev_rev * 100
+            panah, warna = ("▲", Fore.GREEN) if persen >= 0 else ("▼", Fore.RED)
+            print(f" Estimasi {warna}{panah} {abs(persen):.0f}%{Style.RESET_ALL} dari periode lalu")
+        print()
+
         # Atas: data sebelumnya (total periode lalu, lalu rincian harian)
         rows = []
-        prev_rev = sum(map(revenue, prev_data))
         if prev_data:
             rows.append(self.data_row("Periode lalu", prev_data))
             rows.append(ui.divider("Harian"))
@@ -270,21 +277,21 @@ class ReportFormatter:
                  for i in sorted(curr_data, key=lambda i: i["date"])]
 
         # Bawah: khusus data terbaru
-        rows.append(ui.divider("Terbaru"))
+        rows.append(ui.divider("Total"))
         today_items = [today_data] if today_data else []
-        rows.append(self.data_row("Hari ini", today_items, Fore.YELLOW + Style.BRIGHT))
         rows.append(self.data_row("Periode ini", curr_data + today_items, Style.BRIGHT))
-        hasil = self.estimate_final(prev_data, curr_data, today_data, periods)
         if hasil:
             rows.append(self.money_row("ESTIMASI", hasil[0], ui.REV_COLOR))
-        ui.print_table(["TANGGAL", "IMPRESI", "CPM", "DOLAR", "RUPIAH"], rows)
+        headers = ["IMPRESI", "CPM", "DOLAR", "RUPIAH"]
+        ui.print_table(["TANGGAL"] + headers, rows)
+        today = periods["today"]
+        sisa = (end - today).days
 
+        # Hari ini terpisah di paling bawah karena paling sering dicek
         print()
-        if hasil and prev_rev > 0:
-            persen = (hasil[0] - prev_rev) / prev_rev * 100
-            panah, warna = ("▲", Fore.GREEN) if persen >= 0 else ("▼", Fore.RED)
-            print(f" {warna}{panah} {abs(persen):.0f}%{Style.RESET_ALL} dari periode lalu")
-        print(f" Sisa {(end - periods['today']).days} hari")
+        ui.print_table(["HARI INI"] + headers, [
+            self.data_row(ui.day_label(today.isoformat()), today_items, Fore.YELLOW + Style.BRIGHT)])
+        print(f" Kurang {sisa} hari" if sisa else " Hari terakhir")
         print()
 
 # ==============================================================================
