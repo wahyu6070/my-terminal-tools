@@ -3,7 +3,7 @@
 
 """
 --------------------------------------------------------------------------------
-Script: Adsterra Half-Month Tracker (v4.0)
+Script: Adsterra Half-Month Tracker (v4.1)
 Author: Wahyu Kurniawan
 Date: 2026-02-23
 Description:
@@ -15,6 +15,8 @@ Description:
     - Menampilkan ringkasan total dari "Periode Sebelumnya".
     - Menampilkan rincian harian untuk "Periode Saat Ini" (hingga kemarin).
     - Menampilkan performa "Hari Ini" secara terpisah karena data belum final.
+    - Menampilkan estimasi gaji akhir periode dan perbandingan dengan periode sebelumnya.
+    - Semua nominal ditampilkan dalam Dolar dan Rupiah (kurs otomatis).
 
 Dependencies:
     - requests, tabulate, colorama
@@ -27,6 +29,7 @@ import time
 import requests
 import calendar
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from adsterra_api import get_cached_api_key, get_with_token_refresh
 
 # Cek kelengkapan library eksternal
@@ -54,6 +57,11 @@ class Config:
     # Pengaturan Zona Waktu (GMT = UTC+0)
     # Sangat penting agar pergantian hari sesuai dengan server Adsterra (GMT)
     TZ_GMT = timezone(timedelta(hours=0))
+
+    # Kurs USD -> IDR (tanpa API key), disimpan lokal agar tidak diunduh terus
+    KURS_URL = "https://open.er-api.com/v6/latest/USD"
+    KURS_CACHE = Path.home() / ".config" / "my-terminal-tools" / "kurs_usd_idr.json"
+    KURS_MAX_AGE = 12 * 3600
 
 # ==============================================================================
 # 2. PENGELOLA WAKTU & PERIODE
@@ -150,12 +158,83 @@ class AdsterraClient:
             print(f"{Fore.RED}[CONN] Error: Terjadi kesalahan sistem -> {e}")
             return None
 
+def get_kurs_idr():
+    """
+    Mengembalikan (kurs, keterangan). Urutan: cache baru, internet, cache lama.
+    Kurs None bila semuanya gagal; nominal Rupiah lalu ditampilkan sebagai "-".
+    """
+    cached = None
+    try:
+        data = json.loads(Config.KURS_CACHE.read_text(encoding="utf-8"))
+        cached = (float(data["rate"]), float(data["time"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+    if cached and 0 <= time.time() - cached[1] < Config.KURS_MAX_AGE:
+        return cached[0], "kurs tersimpan"
+
+    try:
+        # Sengaja tidak memakai session Adsterra agar API key tidak ikut terkirim
+        resp = requests.get(Config.KURS_URL, timeout=10)
+        resp.raise_for_status()
+        rate = float(resp.json()["rates"]["IDR"])
+        if rate <= 0:
+            raise ValueError("kurs tidak valid")
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        if cached:
+            tanggal = datetime.fromtimestamp(cached[1]).strftime("%d-%m-%Y")
+            return cached[0], f"kurs lama {tanggal}, gagal memperbarui"
+        return None, "kurs gagal diambil"
+
+    try:
+        Config.KURS_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        Config.KURS_CACHE.write_text(json.dumps({"rate": rate, "time": time.time()}), encoding="utf-8")
+    except OSError:
+        pass
+    return rate, "kurs terbaru"
+
 # ==============================================================================
 # 4. PEMROSESAN & TAMPILAN LAPORAN
 # ==============================================================================
 
 class ReportFormatter:
     """Kelas untuk mengkategorikan data dan mencetak antarmuka CLI yang rapi"""
+
+    def __init__(self, kurs=None, kurs_info=""):
+        self.kurs = kurs
+        self.kurs_info = kurs_info
+
+    def format_idr(self, val):
+        if not self.kurs:
+            return "-"
+        return "Rp " + f"{round(float(val) * self.kurs):,}".replace(",", ".")
+
+    def money_row(self, label, val, color=""):
+        """Baris tabel berisi label, nilai Dolar, dan nilai Rupiah"""
+        reset = Style.RESET_ALL if color else ""
+        return [label, f"{color}{self.format_usd(val)}{reset}", f"{color}{self.format_idr(val)}{reset}"]
+
+    @staticmethod
+    def print_money_table(rows):
+        print(tabulate(rows, headers=["", "DOLAR", "RUPIAH"], tablefmt="simple",
+                       colalign=("left", "right", "right"), disable_numparse=True))
+
+    @staticmethod
+    def estimate_final(prev_data, curr_data, today_data, periods):
+        """
+        Estimasi = pendapatan final + hari ini + (rata-rata harian x sisa hari).
+        Hari ini belum lengkap, jadi dihitung minimal sebesar rata-rata harian.
+        Pada hari pertama periode, rata-rata periode sebelumnya yang dipakai.
+        Mengembalikan (estimasi, rata-rata, sumber) atau None bila tak ada data final.
+        """
+        basis, sumber = (curr_data, "periode ini") if curr_data else (prev_data, "periode sebelumnya")
+        if not basis:
+            return None
+        avg = sum(i.get("revenue", 0.0) for i in basis) / len(basis)
+        final = sum(i.get("revenue", 0.0) for i in curr_data)
+        today_rev = today_data.get("revenue", 0.0) if today_data else 0.0
+        sisa_hari = (periods["curr_end"] - periods["today"]).days
+        return final + max(today_rev, avg) + avg * sisa_hari, avg, sumber
 
     @staticmethod
     def format_usd(val):
@@ -213,6 +292,9 @@ class ReportFormatter:
         # 4.4 Menampilkan Laporan HARI INI
         self._print_today_live(today_data, periods)
 
+        # 4.5 Menampilkan ESTIMASI GAJI akhir periode
+        self._print_estimate(prev_data, curr_data, today_data, periods)
+
     def _print_previous_period_summary(self, prev_data, periods):
         print("\n" + "="*55)
         print(f"{Back.MAGENTA}{Fore.WHITE} [1] RINGKASAN PERIODE SEBELUMNYA {Style.RESET_ALL}")
@@ -230,12 +312,12 @@ class ReportFormatter:
         avg_daily = tot_rev / hari_berjalan if hari_berjalan > 0 else 0.0
 
         summary = [
-            ["Total Impressions", self.format_num(tot_imp)],
-            ["Rata-rata CPM", self.format_usd(avg_cpm)],
-            ["Rata-rata Harian", self.format_usd(avg_daily)],
-            ["TOTAL REVENUE", f"{Fore.GREEN}{Style.BRIGHT}{self.format_usd(tot_rev)}{Style.RESET_ALL}"]
+            self.money_row("Rata-rata CPM", avg_cpm),
+            self.money_row("Rata-rata Harian", avg_daily),
+            self.money_row("TOTAL PENDAPATAN", tot_rev, Fore.GREEN + Style.BRIGHT)
         ]
-        print(tabulate(summary, tablefmt="plain"))
+        print(f"Total Impressions: {self.format_num(tot_imp)}\n")
+        self.print_money_table(summary)
 
     def _print_current_period_table(self, curr_data, periods):
         print("\n" + "="*55)
@@ -279,24 +361,24 @@ class ReportFormatter:
                     date_str,
                     self.format_num(imp),
                     cpm_str,
-                    rev_str
+                    rev_str,
+                    self.format_idr(rev)
                 ])
 
-            headers = ["TANGGAL", "IMPRESSIONS", "CPM", "REVENUE"]
-            print(tabulate(table_data, headers=headers, tablefmt="simple_grid", stralign="right"))
+            headers = ["TANGGAL", "IMPRESSIONS", "CPM", "REVENUE", "RUPIAH"]
+            print(tabulate(table_data, headers=headers, tablefmt="simple", stralign="right", disable_numparse=True))
 
             # Menampilkan Ringkasan Periode Saat Ini
-            avg_cpm = self.calculate_cpm(tot_rev, tot_imp)
             hari_berjalan = len(curr_data)
             avg_daily = tot_rev / hari_berjalan if hari_berjalan > 0 else 0.0
 
-            print("\n--- ESTIMASI SEMENTARA PERIODE INI ---")
+            print("\n--- TOTAL SEMENTARA PERIODE INI ---")
             curr_summary = [
-                ["Total Impressions", self.format_num(tot_imp)],
-                ["Rata-rata Harian", self.format_usd(avg_daily)],
-                ["TOTAL REVENUE", f"{Fore.GREEN}{Style.BRIGHT}{self.format_usd(tot_rev)}{Style.RESET_ALL}"]
+                self.money_row("Rata-rata Harian", avg_daily),
+                self.money_row("TOTAL PENDAPATAN", tot_rev, Fore.GREEN + Style.BRIGHT)
             ]
-            print(tabulate(curr_summary, tablefmt="plain"))
+            print(f"Total Impressions: {self.format_num(tot_imp)}\n")
+            self.print_money_table(curr_summary)
 
     def _print_today_live(self, today_data, periods):
         print("\n" + "="*55)
@@ -312,12 +394,46 @@ class ReportFormatter:
             rev = today_data.get("revenue", 0.0)
 
             live_stats = [
-                ["Impression Masuk", self.format_num(imp)],
-                ["CPM Sementara", self.format_usd(cpm)],
-                ["Revenue Terkumpul", f"{Fore.GREEN}{Style.BRIGHT}{self.format_usd(rev)}{Style.RESET_ALL}"]
+                self.money_row("CPM Sementara", cpm),
+                self.money_row("Pendapatan Hari Ini", rev, Fore.GREEN + Style.BRIGHT)
             ]
-            print(tabulate(live_stats, tablefmt="plain"))
+            print(f"Impression Masuk: {self.format_num(imp)}\n")
+            self.print_money_table(live_stats)
 
+    def _print_estimate(self, prev_data, curr_data, today_data, periods):
+        print("\n" + "="*55)
+        print(f"{Back.GREEN}{Fore.BLACK} [4] ESTIMASI GAJI AKHIR PERIODE {Style.RESET_ALL}")
+        print(f"{Fore.GREEN}Rentang: {periods['curr_start'].strftime('%d %b %Y')} s/d {periods['curr_end'].strftime('%d %b %Y')}{Style.RESET_ALL}")
+        print("="*55)
+
+        hasil = self.estimate_final(prev_data, curr_data, today_data, periods)
+        if hasil is None:
+            print(f"{Fore.LIGHTBLACK_EX}Belum ada data untuk menghitung estimasi.")
+        else:
+            estimasi, avg, sumber = hasil
+            terkumpul = sum(i.get("revenue", 0.0) for i in curr_data)
+            terkumpul += today_data.get("revenue", 0.0) if today_data else 0.0
+            sisa_hari = (periods["curr_end"] - periods["today"]).days
+
+            rows = []
+            if prev_data:
+                prev_rev = sum(i.get("revenue", 0.0) for i in prev_data)
+                rows.append(self.money_row("Periode Sebelumnya", prev_rev))
+            rows.append(self.money_row("Terkumpul + Hari Ini", terkumpul))
+            rows.append(self.money_row("ESTIMASI GAJI AKHIR", estimasi, Fore.GREEN + Style.BRIGHT))
+            self.print_money_table(rows)
+
+            print()
+            if prev_data and prev_rev > 0:
+                persen = (estimasi - prev_rev) / prev_rev * 100
+                warna = Fore.GREEN if persen >= 0 else Fore.RED
+                print(f"Dibanding periode sebelumnya: {warna}{persen:+.1f}%")
+            print(f"Sisa {sisa_hari} hari setelah hari ini, rata-rata {self.format_usd(avg)}/hari ({sumber})")
+
+        if self.kurs:
+            print(f"Kurs: $1 = {self.format_idr(1)} ({self.kurs_info})")
+        else:
+            print(f"{Fore.RED}Rupiah tidak tersedia: {self.kurs_info}")
         print("="*55 + "\n")
 
 # ==============================================================================
@@ -353,6 +469,6 @@ if __name__ == "__main__":
 
     # 3. Format dan Tampilkan
     if raw_data:
-        formatter = ReportFormatter()
+        formatter = ReportFormatter(*get_kurs_idr())
         formatter.process_and_show(raw_data, periods)
 
